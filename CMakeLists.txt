@@ -110,6 +110,7 @@ include(GNUInstallDirs)
 
 # Create a library
 ADD_LIBRARY(${fdt_lib_name} ${fdt_source_files} ${INSTALLHEADER_FILES})
+ADD_LIBRARY(${fdt_lib_name}_c src/c/facedetectcnn.c src/c/facedetectcnn.h src/c/facedetectcnn-data.c src/c/facedetectcnn-model.c)
 
 # Generate export header
 GENERATE_EXPORT_HEADER(${fdt_lib_name})

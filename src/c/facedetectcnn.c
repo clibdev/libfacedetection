@@ -35,8 +35,7 @@ void myFree_(void* ptr) {
     }
 }
 
-CDataBlob setDataFrom3x3S2P1to1x1S1P0FromImage(const unsigned char* inputData, int imgWidth, int imgHeight,
-                                               int imgChannels, int imgWidthStep, int padDivisor) {
+CDataBlob setDataFrom3x3S2P1to1x1S1P0FromImage(const unsigned char* inputData, int imgWidth, int imgHeight, int imgChannels, int imgWidthStep, int padDivisor) {
     if (imgChannels != 3) {
         fprintf(stderr, "%s: The input image must be a 3-channel RGB image.", __FUNCTION__);
         exit(1);
@@ -301,7 +300,6 @@ int relu(CDataBlob* inputoutputData) {
 
     int len = inputoutputData->cols * inputoutputData->rows * inputoutputData->channelStep / sizeof(float);
 
-
 #if defined(_ENABLE_AVX512)
     __m512 a, bzeros;
     bzeros = _mm512_setzero_ps(); //zeros
@@ -363,6 +361,17 @@ float JaccardOverlap(const NormalizedBBox* bbox1, const NormalizedBBox* bbox2) {
     }
 }
 
+typedef struct ScoredBBox_ {
+    float score;
+    NormalizedBBox bbox;
+} ScoredBBox;
+
+static int SortScoreBBoxPairDescend(const void* pair1, const void* pair2) {
+    const ScoredBBox* a = (const ScoredBBox*)pair1;
+    const ScoredBBox* b = (const ScoredBBox*)pair2;
+    return a->score > b->score ? -1 : (a->score < b->score ? 1 : 0);
+}
+
 CDataBlob upsampleX2(const CDataBlob* inputData) {
     if (CDataBlob_is_empty(inputData)) {
         fprintf(stderr, "%s: The input data is empty.\n", __FUNCTION__);
@@ -389,8 +398,7 @@ CDataBlob upsampleX2(const CDataBlob* inputData) {
 }
 
 CDataBlob elementAdd(const CDataBlob* inputData1, const CDataBlob* inputData2) {
-    if (inputData1->rows != inputData2->rows || inputData1->cols != inputData2->cols
-        || inputData1->channels != inputData2->channels) {
+    if (inputData1->rows != inputData2->rows || inputData1->cols != inputData2->cols || inputData1->channels != inputData2->channels) {
         fprintf(stderr, "%s: The two input datas must be in the same shape.\n", __FUNCTION__);
         exit(1);
     }
@@ -408,8 +416,7 @@ CDataBlob elementAdd(const CDataBlob* inputData1, const CDataBlob* inputData2) {
 }
 
 CDataBlob convolution(const CDataBlob* inputData, const Filters* filters, int do_relu) {
-    if (CDataBlob_is_empty(inputData) || CDataBlob_is_empty(&filters->weights) ||
-        CDataBlob_is_empty(&filters->biases)) {
+    if (CDataBlob_is_empty(inputData) || CDataBlob_is_empty(&filters->weights) || CDataBlob_is_empty(&filters->biases)) {
         fprintf(stderr, "%s: The input data or filter data is empty\n", __FUNCTION__);
         exit(1);
     }
@@ -441,9 +448,7 @@ CDataBlob convolutionDP(const CDataBlob* inputData, const Filters* filtersP, con
     return out;
 }
 
-CDataBlob convolution4layerUnit(const CDataBlob* inputData,
-                                const Filters* filtersP1, const Filters* filtersD1,
-                                const Filters* filtersP2, const Filters* filtersD2, int do_relu) {
+CDataBlob convolution4layerUnit(const CDataBlob* inputData, const Filters* filtersP1, const Filters* filtersD1, const Filters* filtersP2, const Filters* filtersD2, int do_relu) {
     CDataBlob tmp = convolutionDP(inputData, filtersP1, filtersD1, 1);
     CDataBlob out = convolutionDP(&tmp, filtersP2, filtersD2, do_relu);
     return out;
@@ -480,8 +485,7 @@ CDataBlob maxpooling2x2S2(const CDataBlob* inputData) {
 
             for (int fr = rstart; fr < rend; fr++) {
                 for (int fc = cstart; fc < cend; fc++) {
-                    inputMatOffsetsInElement[elementCount++] = ((size_t) fr * inputData->cols + fc)
-                        * inputData->channelStep / sizeof(float);
+                    inputMatOffsetsInElement[elementCount++] = ((size_t) fr * inputData->cols + fc) * inputData->channelStep / sizeof(float);
                 }
             }
 
@@ -536,4 +540,263 @@ CDataBlob maxpooling2x2S2(const CDataBlob* inputData) {
         }
     }
     return outputData;
+}
+
+CDataBlob meshgrid(int feature_width, int feature_height, int stride, float offset) {
+    CDataBlob out;
+    CDataBlob_init(&out, feature_height, feature_width, 2);
+    for (int r = 0; r < feature_height; ++r) {
+        float rx = (float)(r * stride) + offset;
+        for (int c = 0; c < feature_width; ++c) {
+            float* p = CDataBlob_ptr(&out, r, c);
+            p[0] = (float)(c * stride) + offset;
+            p[1] = rx;
+        }
+    }
+    return out;
+}
+
+void bbox_decode(CDataBlob* bbox_pred, const CDataBlob* priors, int stride) {
+    if (bbox_pred->cols != priors->cols || bbox_pred->rows != priors->rows) {
+        fprintf(stderr, "%s: Mismatch between feature map and anchor size. (%d, %d) vs (%d, %d).\n",
+                __FUNCTION__, bbox_pred->rows, bbox_pred->cols, priors->rows, priors->cols);
+        exit(1);
+    }
+    if (bbox_pred->channels != 4) {
+        fprintf(stderr, "%s: The bbox dim must be 4.\n", __FUNCTION__);
+        exit(1);
+    }
+    float fstride = (float)stride;
+    for (int r = 0; r < bbox_pred->rows; ++r) {
+        for (int c = 0; c < bbox_pred->cols; ++c) {
+            float* pb = CDataBlob_ptr(bbox_pred, r, c);
+            const float* pp = CDataBlob_ptr(priors, r, c);
+            float cx = pb[0] * fstride + pp[0];
+            float cy = pb[1] * fstride + pp[1];
+            float w = expf(pb[2]) * fstride;
+            float h = expf(pb[3]) * fstride;
+            pb[0] = cx - w / 2.f;
+            pb[1] = cy - h / 2.f;
+            pb[2] = cx + w / 2.f;
+            pb[3] = cy + h / 2.f;
+        }
+    }
+}
+
+void kps_decode(CDataBlob* kps_pred, const CDataBlob* priors, int stride) {
+    if (kps_pred->cols != priors->cols || kps_pred->rows != priors->rows) {
+        fprintf(stderr, "%s: Mismatch between feature map and anchor size.\n", __FUNCTION__);
+        exit(1);
+    }
+    if (kps_pred->channels & 1) {
+        fprintf(stderr, "%s: The kps dim must be even.\n", __FUNCTION__);
+        exit(1);
+    }
+    float fstride = (float)stride;
+    int num_points = kps_pred->channels >> 1;
+
+    for (int r = 0; r < kps_pred->rows; ++r) {
+        for (int c = 0; c < kps_pred->cols; ++c) {
+            float* pb = CDataBlob_ptr(kps_pred, r, c);
+            const float* pp = CDataBlob_ptr(priors, r, c);
+            for (int n = 0; n < num_points; ++n) {
+                pb[2 * n] = pb[2 * n] * fstride + pp[0];
+                pb[2 * n + 1] = pb[2 * n + 1] * fstride + pp[1];
+            }
+        }
+    }
+}
+
+CDataBlob concat3(const CDataBlob* inputData1, const CDataBlob* inputData2, const CDataBlob* inputData3) {
+    if (CDataBlob_is_empty(inputData1) || CDataBlob_is_empty(inputData2) || CDataBlob_is_empty(inputData3)) {
+        fprintf(stderr, "%s: The input data is empty.\n", __FUNCTION__);
+        exit(1);
+    }
+
+    if ((inputData1->cols != inputData2->cols) ||
+        (inputData1->rows != inputData2->rows) ||
+        (inputData1->cols != inputData3->cols) ||
+        (inputData1->rows != inputData3->rows)) {
+        fprintf(stderr, "%s: The three inputs must have the same size.\n", __FUNCTION__);
+        exit(1);
+    }
+    int outputR = inputData1->rows;
+    int outputC = inputData1->cols;
+    int outputCH = inputData1->channels + inputData2->channels + inputData3->channels;
+
+    if (outputR < 1 || outputC < 1 || outputCH < 1) {
+        fprintf(stderr, "%s: The size of the output is not correct. (%d, %d, %d).\n",
+                __FUNCTION__, outputR, outputC, outputCH);
+        exit(1);
+    }
+
+    CDataBlob outputData;
+    CDataBlob_create(&outputData, outputR, outputC, outputCH);
+
+    for (int row = 0; row < outputData.rows; row++) {
+        for (int col = 0; col < outputData.cols; col++) {
+            float* pOut = CDataBlob_ptr(&outputData, row, col);
+            const float* pIn1 = CDataBlob_ptr(inputData1, row, col);
+            const float* pIn2 = CDataBlob_ptr(inputData2, row, col);
+            const float* pIn3 = CDataBlob_ptr(inputData3, row, col);
+
+            memcpy(pOut, pIn1, sizeof(float) * inputData1->channels);
+            memcpy(pOut + inputData1->channels, pIn2, sizeof(float) * inputData2->channels);
+            memcpy(pOut + inputData1->channels + inputData2->channels, pIn3, sizeof(float) * inputData3->channels);
+        }
+    }
+    return outputData;
+}
+
+CDataBlob blob2vector(const CDataBlob* inputData) {
+    if (CDataBlob_is_empty(inputData)) {
+        fprintf(stderr, "%s: The input data is empty.\n", __FUNCTION__);
+        exit(1);
+    }
+
+    CDataBlob outputData;
+    CDataBlob_create(&outputData, 1, 1, inputData->cols * inputData->rows * inputData->channels);
+
+    int bytesOfAChannel = inputData->channels * sizeof(float);
+    float* pOut = CDataBlob_ptr(&outputData, 0, 0);
+    for (int row = 0; row < inputData->rows; row++) {
+        for (int col = 0; col < inputData->cols; col++) {
+            const float* pIn = CDataBlob_ptr(inputData, row, col);
+            memcpy(pOut, pIn, bytesOfAChannel);
+            pOut += inputData->channels;
+        }
+    }
+
+    return outputData;
+}
+
+void sigmoid(CDataBlob* inputData) {
+    for (int r = 0; r < inputData->rows; ++r) {
+        for (int c = 0; c < inputData->cols; ++c) {
+            float* pIn = CDataBlob_ptr(inputData, r, c);
+            for (int ch = 0; ch < inputData->channels; ++ch) {
+                float v = pIn[ch];
+                v = MIN(v, 88.3762626647949f);
+                v = MAX(v, -88.3762626647949f);
+                pIn[ch] = (float)(1.f / (1.f + expf(-v)));
+            }
+        }
+    }
+}
+
+int detection_output(const CDataBlob* cls,
+                     const CDataBlob* reg,
+                     const CDataBlob* kps,
+                     const CDataBlob* obj,
+                     float overlap_threshold,
+                     float confidence_threshold,
+                     int top_k,
+                     int keep_top_k,
+                     FaceRect* faces,
+                     int max_faces) {
+    if (CDataBlob_is_empty(reg) || CDataBlob_is_empty(cls) || CDataBlob_is_empty(kps) || CDataBlob_is_empty(obj)) {
+        fprintf(stderr, "%s: The input data is null.\n", __FUNCTION__);
+        exit(1);
+    }
+    if (reg->cols != 1 || reg->rows != 1 || cls->cols != 1 || cls->rows != 1 ||
+        kps->cols != 1 || kps->rows != 1 || obj->cols != 1 || obj->rows != 1) {
+        fprintf(stderr, "%s: Only support vector format.\n", __FUNCTION__);
+        exit(1);
+    }
+
+    if ((int)(kps->channels / obj->channels) != 10) {
+        fprintf(stderr, "%s: Only support 5 keypoints. (%d)\n", __FUNCTION__, kps->channels);
+        exit(1);
+    }
+
+    const float* pCls = CDataBlob_ptr(cls, 0, 0);
+    const float* pReg = CDataBlob_ptr(reg, 0, 0);
+    const float* pObj = CDataBlob_ptr(obj, 0, 0);
+    const float* pKps = CDataBlob_ptr(kps, 0, 0);
+
+    int total_anchors = cls->channels;
+    int score_bbox_cap = total_anchors;
+    ScoredBBox* score_bbox_vec = (ScoredBBox*) malloc(sizeof(ScoredBBox) * score_bbox_cap);
+
+    // get the candidates those are > confidence_threshold
+    int score_count = 0;
+    for (int i = 0; i < total_anchors; ++i) {
+        float conf = sqrtf(pCls[i] * pObj[i]);
+
+        if (conf >= confidence_threshold) {
+            if (score_count >= score_bbox_cap) {
+                score_bbox_cap *= 2;
+                score_bbox_vec = (ScoredBBox*) realloc(score_bbox_vec, sizeof(ScoredBBox) * score_bbox_cap);
+            }
+            NormalizedBBox bb;
+            bb.xmin = pReg[4 * i];
+            bb.ymin = pReg[4 * i + 1];
+            bb.xmax = pReg[4 * i + 2];
+            bb.ymax = pReg[4 * i + 3];
+
+            // store the five landmarks
+            memcpy(bb.lm, pKps + 10 * i, 10 * sizeof(float));
+            score_bbox_vec[score_count].score = conf;
+            score_bbox_vec[score_count].bbox = bb;
+            score_count++;
+        }
+    }
+
+    // Sort the score pair according to the scores in descending order
+    qsort(score_bbox_vec, score_count, sizeof(ScoredBBox), SortScoreBBoxPairDescend);
+
+    // Keep top_k scores if needed.
+    if (top_k > -1 && top_k < score_count) {
+        score_count = top_k;
+    }
+
+    // Do NMS
+    int final_count = 0;
+    ScoredBBox* final_score_bbox_vec = (ScoredBBox*)malloc(sizeof(ScoredBBox) * score_count);
+
+    for (int i = 0; i < score_count; i++) {
+        const NormalizedBBox bb1 = score_bbox_vec[i].bbox;
+        int keep = 1;
+        for (int k = 0; k < final_count; k++) {
+            if (keep) {
+                const NormalizedBBox bb2 = final_score_bbox_vec[k].bbox;
+                float overlap = JaccardOverlap(&bb1, &bb2);
+                keep = (overlap <= overlap_threshold);
+            } else {
+                break;
+            }
+        }
+        if (keep) {
+            final_score_bbox_vec[final_count++] = score_bbox_vec[i];
+        }
+    }
+
+    if (keep_top_k > -1 && keep_top_k < final_count) {
+        final_count = keep_top_k;
+    }
+
+    // copy the results to the output
+    int num_faces = final_count;
+    if (num_faces > max_faces) {
+        num_faces = max_faces;
+    }
+
+    for (int fi = 0; fi < num_faces; fi++) {
+        ScoredBBox pp = final_score_bbox_vec[fi];
+
+        faces[fi].score = pp.score;
+        faces[fi].x = (int)pp.bbox.xmin;
+        faces[fi].y = (int)pp.bbox.ymin;
+        faces[fi].w = (int)(pp.bbox.xmax - pp.bbox.xmin);
+        faces[fi].h = (int)(pp.bbox.ymax - pp.bbox.ymin);
+        // copy landmark data
+        for (int i = 0; i < 10; ++i) {
+            faces[fi].lm[i] = (int)pp.bbox.lm[i];
+        }
+    }
+
+    free(score_bbox_vec);
+    free(final_score_bbox_vec);
+
+    return num_faces;
 }

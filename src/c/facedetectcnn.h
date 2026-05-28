@@ -53,6 +53,16 @@ void myFree_(void* ptr);
 #define MAX(a,b)  ((a) < (b) ? (b) : (a))
 #endif
 
+typedef struct FaceRect_
+{
+    float score;
+    int x;
+    int y;
+    int w;
+    int h;
+    int lm[10];
+} FaceRect;
+
 typedef struct ConvInfoStruct_
 {
     int channels;
@@ -208,18 +218,41 @@ static void Filters_init(Filters* filters, const ConvInfoStruct* convinfo) {
     CDataBlob_create(&filters->biases, 1, 1, filters->num_filters);
 
     for (int i = 0; i < filters->weights.cols; i++) {
-        memcpy(
-            CDataBlob_ptr(&filters->weights, 0, i),
-            convinfo->pWeights + filters->channels * i,
-            filters->channels * sizeof(float)
-        );
+        memcpy(CDataBlob_ptr(&filters->weights, 0, i), convinfo->pWeights + filters->channels * i, filters->channels * sizeof(float));
     }
 
     memcpy(CDataBlob_ptr(&filters->biases, 0, 0), convinfo->pBiases, sizeof(float) * filters->num_filters);
 }
 
-CDataBlob setDataFrom3x3S2P1to1x1S1P0FromImage(const unsigned char* inputData, int imgWidth, int imgHeight,
-                                               int imgChannels, int imgWidthStep, int padDivisor);
+static int objectdetect_cnn(const unsigned char* rgbImageData, int width, int height, int step, FaceRect* faces, int max_faces);
+
+CDataBlob setDataFrom3x3S2P1to1x1S1P0FromImage(const unsigned char* inputData, int imgWidth, int imgHeight, int imgChannels, int imgWidthStep, int padDivisor);
+
+CDataBlob convolution(const CDataBlob* inputData, const Filters* filters, int do_relu);
+
+CDataBlob convolutionDP(const CDataBlob* inputData, const Filters* filtersP, const Filters* filtersD, int do_relu);
+
+CDataBlob convolution4layerUnit(const CDataBlob* inputData, const Filters* filtersP1, const Filters* filtersD1, const Filters* filtersP2, const Filters* filtersD2, int do_relu);
+
+CDataBlob maxpooling2x2S2(const CDataBlob* inputData);
+
+CDataBlob elementAdd(const CDataBlob* inputData1, const CDataBlob* inputData2);
+
+CDataBlob upsampleX2(const CDataBlob* inputData);
+
+CDataBlob meshgrid(int feature_width, int feature_height, int stride, float offset);
+
+void bbox_decode(CDataBlob* bbox_pred, const CDataBlob* priors, int stride);
+
+void kps_decode(CDataBlob* kps_pred, const CDataBlob* priors, int stride);
+
+CDataBlob concat3(const CDataBlob* inputData1, const CDataBlob* inputData2, const CDataBlob* inputData3);
+
+CDataBlob blob2vector(const CDataBlob* inputData);
+
+void sigmoid(CDataBlob* inputData);
+
+int detection_output(const CDataBlob* cls, const CDataBlob* reg, const CDataBlob* kps, const CDataBlob* obj, float overlap_threshold, float confidence_threshold, int top_k, int keep_top_k, FaceRect* faces, int max_faces);
 
 #ifdef __cplusplus
 }
